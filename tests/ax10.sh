@@ -488,6 +488,15 @@ echo 1 > "$T/wan_on"; : > "$T/calls"
 iot "$T/bin/uci3" "$ROOT/ax10.sh" shape >/dev/null 2>&1 || true
 has "iptables -t mangle -A AX10_SHAPE -j BLOGSKIP"
 has "ip6tables -t mangle -A AX10_SHAPE -j BLOGSKIP"
+# ...except traffic between home and IoT, which is never internet traffic: it keeps
+# the fast path, so it stays out of the whole-connection cap (rules before BLOGSKIP).
+for c in iptables ip6tables; do
+  for r in "-i br-iot -o br-lan" "-i br-lan -o br-iot"; do
+    has "$c -t mangle -A AX10_SHAPE $r -j RETURN"
+    [ "$(grep -n -- "$c -t mangle -A AX10_SHAPE $r -j RETURN" "$T/calls" | head -1 | cut -d: -f1)" -lt "$(grep -n -- "$c -t mangle -A AX10_SHAPE -j BLOGSKIP" "$T/calls" | head -1 | cut -d: -f1)" ] ||
+      fail "home <-> IoT traffic sent off the fast path ($c: RETURN must come before BLOGSKIP)"
+  done
+done
 has "tc class add dev br-lan parent 1: classid 1:1 htb rate 90mbit ceil 90mbit"
 has "tc class add dev ifb0 parent 1: classid 1:1 htb rate 40mbit ceil 40mbit"
 grep -q -- "-A AX10_SHAPE_IN" "$T/calls" && fail "per-device marks added with the whole connection capped"

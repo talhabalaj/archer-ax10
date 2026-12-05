@@ -436,7 +436,11 @@ cloud services the Tether app uses.
 - Broadcom acceleration bypasses Linux queues. Capped devices' connections get
   conntrack bit `0x1000000` in mangle PREROUTING (`-m mac --mac-source`, iptables
   and ip6tables) and `BLOGSKIP` in mangle FORWARD by that bit; with the whole
-  connection capped, everything forwarded gets `BLOGSKIP`. Packet marks are left
+  connection capped, everything forwarded gets `BLOGSKIP`, except traffic between
+  `br-lan` and `br-iot` (a `RETURN` first): it never reaches the internet, so it keeps
+  the fast path. Before that, the camera's stream to the home server (about 4.5
+  Mbps, all day) went through the processor and the whole-connection download cap
+  on `br-lan`'s egress (measured 2026-12-05). Packet marks are left
   alone: TP-Link's VPN client saves its mark bit `0x40000` into the conntrack mark.
 - Measured (MacBook on 5 GHz, Cloudflare speed test): a 5/2 Mbps cap gave
   3.1–4.6 / 1.5–1.9 Mbps over IPv4 and 3.6–4.6 / 1.7–1.9 over IPv6; removed,

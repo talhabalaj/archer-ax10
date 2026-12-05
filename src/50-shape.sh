@@ -17,7 +17,7 @@
 # device, u32-matched on the Ethernet destination. Upload: br-lan's ingress is
 # redirected to ifb0 and shaped there by Ethernet source. Leaves are sfq (fair
 # between connections; this kernel has no fq_codel or cake). The IoT bridge is
-# never shaped.
+# never shaped, and traffic between home and IoT keeps the fast path (see below).
 # Broadcom acceleration bypasses Linux queues, so shaped traffic gets BLOGSKIP:
 # everything when the whole connection is capped, else only connections of capped
 # devices (conntrack bit 0x1000000, set when the device sends). Packet marks are
@@ -245,7 +245,7 @@ shape_devs_add() {   # shape_devs_add <wan 0|1> <low 0|1> <guests in the guest l
     return 0
 }
 # Bump when the frame's layout changes, so the next sync rebuilds it once.
-SHAPE_LAYOUT=2
+SHAPE_LAYOUT=3
 shape_sync() {
     shape_load
     list="$(shape_list | awk 'NF == 3 && $1 ~ /^[0-9a-f:]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && ($2 > 0 || $3 > 0)' | sort -u)"
@@ -285,6 +285,14 @@ shape_sync() {
     for c in "$IPT" "$IPT6"; do
         $c -t mangle -N $CH_SHAPE 2>/dev/null
         $c -t mangle -I FORWARD 1 -j $CH_SHAPE
+        # Traffic between home and the IoT network never reaches the internet, so no
+        # cap is for it: it keeps the hardware fast path, and so stays out of the
+        # queues too. (Until v46 the camera's stream to the home server, about 4.5 Mbps
+        # all day, went through the processor and used up part of the whole-connection
+        # download cap.) The firewall still decides each new connection; a firewall
+        # change flushes the fast path (22-iot-firewall.sh).
+        $c -t mangle -A $CH_SHAPE -i "$BR" -o "$LANBR" -j RETURN
+        $c -t mangle -A $CH_SHAPE -i "$LANBR" -o "$BR" -j RETURN
         if [ "$wan" = 1 ]; then
             $c -t mangle -A $CH_SHAPE -j BLOGSKIP
         else
