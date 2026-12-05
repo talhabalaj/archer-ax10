@@ -2,18 +2,20 @@
 # ------------------------------------------------------------- data usage
 # How much data the household uses: per day and per month in total (from the
 # internet connection's own counters, so every device counts), and per device per
-# month from two sources:
-#   - devices on the main router's Wi-Fi: the radio's counters (all their traffic,
-#     IPv6 included, and traffic between devices at home);
-#   - every other device (on the mesh satellite, a cable, or one the radios don't
-#     list right now): TP-Link's own per-device statistics (tfstats), which count
-#     internet traffic by IPv4 address only, and only what passes through Linux:
-#     with the whole-connection limit on, that is all of it; with it off, the
-#     hardware fast path carries most traffic past these counters. What they miss
-#     (IPv6 above all) is left over in the totals as "not matched to a device".
-# tfstats keeps counting a device while it is on our Wi-Fi too, so its readings are
-# taken every run and only added for devices the radios don't list: nothing is
-# counted twice when a device moves between the router and the satellite.
+# month from the router's connection tracking (conntrack, with byte accounting on):
+# every connection between a device at home and an address outside it, IPv4 and
+# IPv6, whichever network or radio the device is on. Traffic between devices at home
+# (a Mac mirroring to an Apple TV, a phone watching an IoT camera) is not internet
+# use and is left out. (Until v46 Wi-Fi devices were counted at the radio, which
+# took that local traffic in too.)
+# Connection tracking only sees what passes through Linux. The whole-connection
+# limit takes all traffic off the hardware fast path (BLOGSKIP), so while it is on
+# the count is complete; with it off, accelerated connections may count short, and
+# what is missed is left over in the totals as "not matched to a device". So is the
+# router's own traffic (secure DNS, its updates).
+# Each connection's counters grow while it lasts, so every run adds the growth since
+# the last reading; a connection that has ended stays in the table a while (TCP's
+# TIME_WAIT, UDP's timeout), long enough for its last bytes to be read.
 # The log lives in $RUN/usage as lines "<key> <down bytes> <up bytes>":
 #   T:2026-11-12        a day's total        (kept 62 days)
 #   M:2026-11           a month's total      (kept 24 months)
@@ -34,14 +36,57 @@ usage_wan() {
     ubus call network.interface.internet status 2>/dev/null | sed -n 's/.*"l3_device": "\([^"]*\)".*/\1/p'
 }
 UBUS="${UBUS:-ubus}"
-usage_tf() {     # TP-Link's per-device internet counters: "<mac> <down bytes> <up bytes>"
-    # rx is what the device received (a camera shows mostly tx). Only private
-    # addresses: the list also has the router's own WAN address.
-    $UBUS call tfstats get '{"page":0,"pagesize":200}' 2>/dev/null | awk -F'[":, ]+' '
-        /"ip"/ { ip = $3 } /"mac"/ { m = tolower($3); gsub("-", ":", m) }
-        /"total_rx_byte"/ { r = $3 }
-        /"total_tx_byte"/ { if (m ~ /^[0-9a-f:]+$/ && (ip ~ /^(10|192\.168)\./ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./)) { d[m] += r; u[m] += $3 } }
-        END { for (m in d) printf "%s %.0f %.0f\n", m, d[m], u[m] }'
+CONNTRACK="${CONNTRACK:-/proc/net/nf_conntrack}"
+# Internet connections and their counters: "c:<mac>|<connection> <down bytes> <up bytes>".
+# A connection's device is the end found in the neighbour tables (ARP, `ip -6 neigh`;
+# an address that has dropped out of them is remembered in $RUN/usage.addr while its
+# connections last). The other end must be outside: not a private, link-local or
+# multicast address, not another device, and for IPv6 not in the device's own /64.
+# conntrack prints IPv6 addresses in full ("2406:0d00:..."), the neighbour table
+# shortened ("2406:d00::1"), so both are written out in full before comparing.
+usage_ct() {
+    { awk '{ print "A", $1, $2 }' "$RUN/usage.addr" 2>/dev/null
+      awk 'NR > 1 && $4 ~ /^[0-9a-fA-F:]+$/ && $4 != "00:00:00:00:00:00" { print "A", $1, tolower($4) }' "$ARP" 2>/dev/null
+      $IP -6 neigh show 2>/dev/null | awk '{ for (i = 2; i < NF; i++) if ($i == "lladdr") print "A", $1, tolower($(i + 1)) }'
+      cat "$CONNTRACK" 2>/dev/null
+    } | awk -v addrf="$RUN/usage.addr.new" '
+        function p4(g) { return substr("0000" g, length(g) + 1) }
+        # (BusyBox awk reads "o (" as a call to a function o: no brackets after a name.)
+        function x6(a,   n, l, r, nl, nr, i, o) {
+            a = tolower(a); if (index(a, ":") == 0) return a
+            n = index(a, "::")
+            if (n) { l = substr(a, 1, n - 1); r = substr(a, n + 2) } else { l = a; r = "" }
+            nl = l == "" ? 0 : split(l, L, ":"); nr = r == "" ? 0 : split(r, R, ":"); o = ""
+            for (i = 1; i <= nl; i++) o = o ":" p4(L[i])
+            for (i = 0; i < 8 - nl - nr; i++) o = o ":0000"
+            for (i = 1; i <= nr; i++) o = o ":" p4(R[i])
+            return substr(o, 2)
+        }
+        function outside(a, dev) {
+            if (a in mac) return 0
+            if (index(a, ":")) return a !~ /^(fe[89ab]|f[cdf])/ && a != "0000:0000:0000:0000:0000:0000:0000:0001" && substr(a, 1, 19) != substr(dev, 1, 19)
+            return a !~ /^(0|10|127)\./ && a !~ /^(192\.168|169\.254)\./ && a !~ /^172\.(1[6-9]|2[0-9]|3[01])\./ && a !~ /^(22[4-9]|2[3-5][0-9])\./
+        }
+        $1 == "A" { if (length($3) == 17 && $3 ~ /^[0-9a-f:]+$/) mac[x6($2)] = $3; next }
+        $1 == "ipv4" || $1 == "ipv6" {
+            ns = nd = nb = 0; key = $3
+            for (i = 4; i <= NF; i++) {
+                f = $i
+                if (f ~ /^src=/) s[++ns] = x6(substr(f, 5))
+                else if (f ~ /^dst=/) d[++nd] = x6(substr(f, 5))
+                else if (f ~ /^bytes=/) b[++nb] = substr(f, 7) + 0
+                if (nb == 0 && f ~ /^(src|dst|sport|dport|type|code|id)=/) key = key "," f
+            }
+            if (ns < 2 || nd < 2 || nb < 2) next
+            # sent by the device (outgoing), or to it (a port forward: the reply comes from it)
+            if (s[1] in mac) { if (s[2] in mac) next; dev = s[1]; far = d[1]; dn = b[2]; up = b[1] }
+            else if (s[2] in mac) { dev = s[2]; far = s[1]; dn = b[1]; up = b[2] }
+            else next
+            if (!outside(far, dev)) next
+            used[dev] = 1
+            printf "c:%s|%s %.0f %.0f\n", mac[dev], key, dn, up
+        }
+        END { for (a in used) print a, mac[a] > addrf }'
 }
 usage_load() {   # the log as saved in flash -> $RUN/usage (bytes)
     { for e in $(cfg usage_days ''); do echo "T:${e%%=*} ${e#*=}"; done
@@ -71,16 +116,10 @@ usage_sync() {
     day="${USAGE_DAY:-$(date +%Y-%m-%d)}"; wd="$(usage_wan)"
     { [ -n "$wd" ] && [ -r "$NET/$wd/statistics/rx_bytes" ] &&
           echo "C wan $(cat "$NET/$wd/statistics/rx_bytes") $(cat "$NET/$wd/statistics/tx_bytes")"
-      # the home, guest and IoT radios' clients: bytes sent to them / received from them
-      for i in $(cfg home_ifs 'wl0.1 wl1.1') $(guest_ifs) "$(cfg vif wl1.4)"; do
-          [ -d "$NET/$i" ] || continue
-          for m in $($WL -i "$i" assoclist 2>/dev/null | awk '{print $2}'); do
-              $WL -i "$i" sta_info "$m" 2>/dev/null | awk -v m="$m" '/tx total bytes:/ {t=$4} /rx data bytes:/ {r=$4} END { if (t != "" && r != "") printf "C %s %.0f %.0f\n", tolower(m), t, r }'
-          done
-      done
-      # everyone, from TP-Link's statistics (after the radios: see the awk below)
-      usage_tf | awk '{ printf "C t:%s %s %s\n", $1, $2, $3 }'
+      # every device's internet connections
+      : > "$RUN/usage.addr.new"; usage_ct | awk '{ print "C", $0 }'
     } > "$RUN/usage.cur"
+    mv "$RUN/usage.addr.new" "$RUN/usage.addr" 2>/dev/null
     base=0; boot="${USAGE_BOOT:-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)}"
     if [ ! -f "$RUN/usage.last" ]; then
         : > "$RUN/usage.last"
@@ -95,26 +134,26 @@ usage_sync() {
         BEGIN {
             month = substr(day, 1, 7)
             while ((getline l < lastf) > 0) {
-                split(l, a, " "); ld[a[1]] = a[2]; lu[a[1]] = a[3]; seen[a[1]] = 1
-                if (a[1] ~ /^t:/) hast = 1; else if (a[1] != "wan") hasdev = 1
+                split(l, a, " "); ld[a[1]] = a[2]; lu[a[1]] = a[3]; seen[a[1]] = 1; any = 1
+                if (a[1] ~ /^c:/) hasc = 1
             }
-            # Readings from before tfstats was counted here (an update in the middle of
-            # a boot): its counters hold this boot so far, which was never ours to add.
-            tbase = base || (hasdev && !hast)
+            # Readings without connections (an update in the middle of a boot, from the
+            # version that counted at the radio): the connections open now hold traffic
+            # counted already, so this run only sets their baselines.
+            cbase = base || (any && !hasc)
             while ((getline l < curf) > 0) {
                 split(l, a, " "); id = a[2]; d = a[3] + 0; u = a[4] + 0
-                t = (id ~ /^t:/)
+                c = (id ~ /^c:/)
                 # known reading: the growth, or all of it if the counter restarted.
-                # unknown: all of it (a device that has just connected), unless this
-                # run only sets baselines.
-                dd = seen[id] ? (d >= ld[id] ? d - ld[id] : d) : ((t ? tbase : base) ? 0 : d)
-                du = seen[id] ? (u >= lu[id] ? u - lu[id] : u) : ((t ? tbase : base) ? 0 : u)
-                ld[id] = d; lu[id] = u; seen[id] = 1
+                # unknown: all of it (a new connection), unless this run only sets baselines.
+                dd = seen[id] ? (d >= ld[id] ? d - ld[id] : d) : ((c ? cbase : base) ? 0 : d)
+                du = seen[id] ? (u >= lu[id] ? u - lu[id] : u) : ((c ? cbase : base) ? 0 : u)
+                ld[id] = d; lu[id] = u; now[id] = 1
                 if (id == "wan") { add("T:" day, dd, du); add("M:" month, dd, du) }
-                else if (!t) { radio[id] = 1; add("D:" month ":" id, dd, du) }
-                else if (!(substr(id, 3) in radio)) add("D:" month ":" substr(id, 3), dd, du)
+                else if (c) add("D:" month ":" substr(id, 3, 17), dd, du)
             }
-            for (id in seen) printf "%s %.0f %.0f\n", id, ld[id], lu[id] > (lastf ".new")
+            # Only what is there now: ended connections would pile up otherwise.
+            for (id in now) printf "%s %.0f %.0f\n", id, ld[id], lu[id] > (lastf ".new")
         }
         function add(k, d, u) { if (d > 0 || u > 0 || k !~ /^D:/) { nd[k] += d; nu[k] += u } }   # no rows for devices that used nothing
         { k = $1; if (!(k in out)) order[++n] = k; out[k] = 1; D[k] = $2 + nd[k]; U[k] = $3 + nu[k]; delete nd[k]; delete nu[k] }

@@ -83,6 +83,7 @@ EOF
 cat > "$T/bin/ip" <<EOF
 #!/bin/sh
 echo "ip \$*" >> "$T/calls"
+case "\$*" in "-6 neigh"*) cat "$T/neigh6" 2>/dev/null ;; esac
 EOF
 # iptables: remembers appended/inserted rules so -C works after the first apply.
 cat > "$T/bin/iptables" <<EOF
@@ -1101,36 +1102,50 @@ if date -d @0 +%Y >/dev/null 2>&1; then
     grep -q "^D:2025-01:" "$T/run/usage" && fail "usage: old device figures kept on $d"
   done
 fi
-# Per device: the radio for devices on our Wi-Fi, TP-Link's statistics (tfstats) for
-# the rest, and a device's tfstats growth while it was on our Wi-Fi is never added.
-cat > "$T/bin/ubus" <<EOF
-#!/bin/sh
-[ "\$2" = tfstats ] || exit 1
-echo '{ "tfslist": ['
-while read ip mac rx tx; do printf '\t\t{\n\t\t\t"ip": "%s",\n\t\t\t"mac": "%s",\n\t\t\t"total_byte": 1,\n\t\t\t"total_rx_byte": %s,\n\t\t\t"total_tx_byte": %s,\n\t\t},\n' "\$ip" "\$mac" "\$rx" "\$tx"; done < "$T/tf"
-echo '] }'
-EOF
-chmod +x "$T/bin/ubus"
-tf() { printf '%s\n' "192.168.0.20 aa-bb-cc-00-00-20 $(($1 * M)) $(($2 * M))" "192.168.0.30 AA-BB-CC-00-00-30 $(($3 * M)) $(($4 * M))" "100.82.1.2 60-83-e7-30-23-bd $((50 * M)) 0" > "$T/tf"; }
-sta() { printf 'tx total bytes: %s\nrx data bytes: %s\n' $(($1 * M)) $(($2 * M)) > "$T/sta.AA:BB:CC:00:00:20"; }
+# Per device: internet connections only, from connection tracking, whatever network
+# the device is on; traffic between devices at home is not internet use.
+printf '%s\n' "IP address HW type Flags HW address Mask Device" \
+  "192.168.0.20 0x1 0x2 AA:BB:CC:00:00:20 * br-lan" "192.168.0.30 0x1 0x2 aa:bb:cc:00:00:30 * br-lan" \
+  "192.168.50.40 0x1 0x2 aa:bb:cc:00:00:40 * br-iot" "192.168.0.50 0x1 0x0 00:00:00:00:00:00 * br-lan" > "$T/arp"
+printf '%s\n' "2406:d00:1:2::20 dev br-lan lladdr aa:bb:cc:00:00:20 REACHABLE" "2406:d00:1:2::99 dev br-lan  FAILED" > "$T/neigh6"
+# c4/c6 <proto> <src> <dst> <sport> <dport> <MB sent> <reply src> <reply dst> <MB back>
+c4() { printf 'ipv4     2 %s      6 1799 ESTABLISHED src=%s dst=%s sport=%s dport=%s packets=9 bytes=%s src=%s dst=%s sport=%s dport=%s packets=9 bytes=%s [ASSURED] mark=0 iqprio=0 swaccel=0 hwaccel=0 use=2\n' "$1" "$2" "$3" "$4" "$5" $(($6 * M)) "$7" "$8" "$5" "$4" $(($9 * M)); }
+c6() { printf 'ipv6     10 %s      17 29 src=%s dst=%s sport=%s dport=%s packets=9 bytes=%s src=%s dst=%s sport=%s dport=%s packets=9 bytes=%s mark=0 use=2\n' "$1" "$2" "$3" "$4" "$5" $(($6 * M)) "$7" "$8" "$5" "$4" $(($9 * M)); }
+D6=2406:0d00:0001:0002:0000:0000:0000:0020; G6=2a00:1450:4018:0802:0000:0000:0000:200e
+ct() {   # <MB down on the main connection> <MB up on it>, then extra lines
+  { c4 tcp 192.168.0.20 93.184.216.34 50000 443 "$2" 93.184.216.34 100.82.1.2 "$1"
+    c4 tcp 192.168.0.20 192.168.50.40 50001 554 1 192.168.50.40 192.168.0.20 50      # watching the IoT camera: at home
+    c4 tcp 8.8.4.4 100.82.1.2 40000 8123 1 192.168.0.30 8.8.4.4 4                     # a port forward to .30
+    c4 tcp 100.82.1.2 1.1.1.1 40001 443 7 1.1.1.1 100.82.1.2 7                        # the router itself
+    c4 tcp 192.168.0.20 100.82.1.2 50002 8123 9 192.168.0.30 192.168.0.20 9           # through the WAN address to .30: at home
+    c6 udp 2406:0d00:0001:0002:0000:0000:0000:0020 2406:0d00:0001:0002:0000:0000:0000:0099 5353 5353 8 2406:0d00:0001:0002:0000:0000:0000:0099 $D6 8
+    shift 2; for l in "$@"; do echo "$l"; done
+  } > "$T/ct"; }
+cu() { CONNTRACK="$T/ct" usage "T:$day" >/dev/null; }
 dev() { awk -v k="D:$mon:$1" '$1 == k { printf "%.0f/%.0f", $2 / 1048576, $3 / 1048576 }' "$T/run/usage"; }
-rm -f "$T/run/usage" "$T/run/usage.last" "$T/run/usage.saved"; BOOTID=boot3; wanc 1 1
-sta 10 5; tf 100 100 30 3; usage "T:$day" >/dev/null                                  # a new boot: all of it counts
-[ "$(dev aa:bb:cc:00:00:20)" = "10/5" ] || fail "usage: a device on our Wi-Fi not counted from the radio ($(dev aa:bb:cc:00:00:20))"
-[ "$(dev aa:bb:cc:00:00:30)" = "30/3" ] || fail "usage: a device elsewhere not counted from tfstats ($(dev aa:bb:cc:00:00:30))"
-grep -q "60:83:e7" "$T/run/usage" && fail "usage: the router's own WAN address counted as a device"
-sta 20 10; tf 200 200 40 4; usage "T:$day" >/dev/null
-[ "$(dev aa:bb:cc:00:00:20)" = "20/10" ] || fail "usage: tfstats added for a device the radio counts ($(dev aa:bb:cc:00:00:20))"
-[ "$(dev aa:bb:cc:00:00:30)" = "40/4" ] || fail "usage: tfstats growth not added ($(dev aa:bb:cc:00:00:30))"
-rm -f "$T/sta.AA:BB:CC:00:00:20"; tf 210 205 40 4; usage "T:$day" >/dev/null          # it moved to the satellite
-[ "$(dev aa:bb:cc:00:00:20)" = "30/15" ] || fail "usage: a device that moved off our Wi-Fi counted wrong ($(dev aa:bb:cc:00:00:20); want only what came after)"
-# Updated in the middle of a boot (readings without tfstats): its totals so far are not ours to add.
-grep -v "^t:" "$T/run/usage.last" > "$T/run/usage.last.x"; mv "$T/run/usage.last.x" "$T/run/usage.last"
-tf 210 205 90 9; usage "T:$day" >/dev/null
-[ "$(dev aa:bb:cc:00:00:30)" = "40/4" ] || fail "usage: tfstats history counted after an update mid-boot ($(dev aa:bb:cc:00:00:30))"
-tf 210 205 95 10; usage "T:$day" >/dev/null
-[ "$(dev aa:bb:cc:00:00:30)" = "45/5" ] || fail "usage: tfstats not counted after the baseline ($(dev aa:bb:cc:00:00:30))"
-rm -f "$T/bin/ubus" "$T/tf" "$T/sta."*
+rm -f "$T/run/usage" "$T/run/usage.last" "$T/run/usage.saved" "$T/run/usage.addr"; BOOTID=boot3; wanc 1 1
+ct 10 1 "$(c4 udp 192.168.0.30 1.1.1.1 5000 53 1 1.1.1.1 100.82.1.2 3)" "$(c6 udp $D6 $G6 6000 443 2 $G6 $D6 20)"
+cu                                                                                   # a new boot: all of it counts
+[ "$(dev aa:bb:cc:00:00:20)" = "30/3" ] || fail "usage: a device's internet connections (IPv4 and IPv6) counted wrong ($(dev aa:bb:cc:00:00:20); want 30/3, nothing from home)"
+[ "$(dev aa:bb:cc:00:00:30)" = "4/5" ] || fail "usage: a device's own and port-forwarded connections counted wrong ($(dev aa:bb:cc:00:00:30); want 4/5)"
+grep -q "^D:$mon:aa:bb:cc:00:00:40 " "$T/run/usage" && fail "usage: traffic between devices at home counted as internet use"
+grep -q "00:00:00:00:00:00" "$T/run/usage" && fail "usage: an incomplete neighbour entry counted as a device"
+ct 15 2 "$(c4 udp 192.168.0.30 1.1.1.1 5000 53 1 1.1.1.1 100.82.1.2 3)" "$(c4 tcp 192.168.0.30 1.0.0.1 5001 443 0 1.0.0.1 100.82.1.2 2)"
+cu                                                                                   # growth, a new one, an ended one
+[ "$(dev aa:bb:cc:00:00:20)" = "35/4" ] || fail "usage: a connection's growth not added ($(dev aa:bb:cc:00:00:20); want 35/4)"
+[ "$(dev aa:bb:cc:00:00:30)" = "6/5" ] || fail "usage: a new connection not counted ($(dev aa:bb:cc:00:00:30); want 6/5)"
+grep -q "$G6" "$T/run/usage.last" && fail "usage: an ended connection kept in the readings"
+ct 1 1 "$(c4 tcp 192.168.0.30 1.0.0.1 5001 443 0 1.0.0.1 100.82.1.2 2)"; cu        # same ports, a new connection
+[ "$(dev aa:bb:cc:00:00:20)" = "36/5" ] || fail "usage: a restarted connection counter not counted as new ($(dev aa:bb:cc:00:00:20); want 36/5)"
+grep -v "^192.168.0.30 " "$T/arp" > "$T/arp.x"; mv "$T/arp.x" "$T/arp"               # .30 dropped out of ARP
+ct 1 1 "$(c4 tcp 192.168.0.30 1.0.0.1 5001 443 0 1.0.0.1 100.82.1.2 3)"; cu
+[ "$(dev aa:bb:cc:00:00:30)" = "7/5" ] || fail "usage: a device that left the neighbour table lost its open connection ($(dev aa:bb:cc:00:00:30); want 7/5)"
+# Updated in the middle of a boot from the version that counted at the radio: the
+# connections open now were counted already, so they only set the baseline.
+printf '%s\n' "wan 1 1" "aa:bb:cc:00:00:20 5 5" "t:aa:bb:cc:00:00:30 5 5" > "$T/run/usage.last"
+ct 50 1; cu; [ "$(dev aa:bb:cc:00:00:20)" = "36/5" ] || fail "usage: connections open at an update mid-boot counted again ($(dev aa:bb:cc:00:00:20))"
+ct 52 1; cu; [ "$(dev aa:bb:cc:00:00:20)" = "38/5" ] || fail "usage: connections not counted after the baseline ($(dev aa:bb:cc:00:00:20))"
+: > "$T/arp"; rm -f "$T/ct" "$T/neigh6"
 rm -rf "$T/net/wan0" "$T/run/usage"* "$T/u/iot_usage_"*
 
 # --- router load: busy share and throughput per pass; a note after a minute nearly full.

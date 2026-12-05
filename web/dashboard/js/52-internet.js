@@ -82,14 +82,14 @@ function usageCard() {
   const row = (name, sub, d, up, total) => `<div class="row"><div style="min-width:0;grid-column:1 / 3"><div class="nm"><span>${name}</span></div><div class="meta">${sub}</div>
       <div class="ubar"><i style="width:${Math.min(100, share(total))}%"></i></div></div><div class="right" style="text-align:right"><div><b style="color:var(--ink)">${gb(total)}</b><br><span style="font-size:12.5px">${gb(d)} down, ${gb(up)} up</span></div></div></div>`;
   const rows = u.devices.filter(d => d.down + d.up >= 1048576).slice(0, 12).map(d => row(esc(d.name || d.mac), esc(d.mac), d.down, d.up, d.down + d.up));
-  if (other > 52428800) rows.push(row("Not matched to a device", "Mostly IPv6 traffic of devices on the mesh satellite or a cable, which the router only counts in the total.", 0, 0, other).replace(/<br>.*?<\/span>/, ""));
+  if (other > 52428800) rows.push(row("Not matched to a device", "The router&rsquo;s own traffic (secure DNS, updates), and connections that skipped the counters while the whole-connection limit was off.", 0, 0, other).replace(/<br>.*?<\/span>/, ""));
   return `<h2>Data used</h2>
   <div class="card"><div class="now" style="border:0;box-shadow:none;margin:0;background:none">
     <div class="nums"><div class="num"><span>${esc(monthName)} so far</span><b>${gb(m.down + m.up).replace(" ", "<small>")}</small></b></div>
       <div class="num"><span>Today</span><b>${gb(t.down + t.up).replace(" ", "<small>")}</small></b></div></div>
     <svg class="flow" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Data used per day">${bars}</svg>
     <div class="legend"><span><i style="background:var(--signal)"></i>Download ${gb(m.down)}</span><span><i style="background:var(--ink-3)"></i>Upload ${gb(m.up)}</span><span>Counted since ${dayLabel(first)}</span></div></div></div>
-  ${rows.length ? sectionList(`Who used it in ${esc(monthName)}`, rows, "") + '<p class="muted" style="font-size:13px;margin:10px 2px 0;max-width:76ch">Devices on this router&rsquo;s Wi-Fi are counted at the radio, which includes traffic between devices at home. Devices on the mesh satellite or a cable are counted at the internet connection, IPv4 only. So per-device figures are approximate; the totals above are exact.</p>' : ""}`;
+  ${rows.length ? sectionList(`Who used it in ${esc(monthName)}`, rows, "") + '<p class="muted" style="font-size:13px;margin:10px 2px 0;max-width:76ch">Each device&rsquo;s figure is its internet traffic only, on any network. Traffic between devices at home, such as screen mirroring to a TV, is not counted. With the whole-connection limit off, much of the traffic skips these counters and device figures fall short. The totals above are always exact.</p>' : ""}`;
 }
 // What the automatic limit is doing: "Now 41 Mbps down, 28 up."
 function autoNow(w) {

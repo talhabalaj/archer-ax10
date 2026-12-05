@@ -183,16 +183,22 @@ out the WAN port, so they never pass through our queues (which sit on `br-lan` a
 `usage_sync` (every watcher pass, `iot_usage_on`, on by default):
 
 - Totals per day and month from the WAN interface's counters: exact.
-- Per device per month from two sources: devices on this router's Wi-Fi from
-  `wl sta_info` (all their traffic, IPv6 included, plus traffic between devices at
-  home); every other device (mesh satellite, cable) from TP-Link's `tfstats`
-  (`ubus call tfstats get '{"page":0,"pagesize":200}'`, at most 200; `rx` is what the
-  device received). tfstats counts IPv4 only, and only traffic that passes through
-  Linux: complete while the whole-connection limit is on (it takes everything off
-  the fast path), mostly missed when it is off. Its readings are taken every pass and
-  added only for devices the radios don't list, so a device moving between router
-  and satellite is not counted twice. What neither source sees shows as "not matched
-  to a device".
+- Per device per month from connection tracking (`/proc/net/nf_conntrack`, byte
+  accounting is on): each connection between a device at home and an address
+  outside it, IPv4 and IPv6, on any network (Wi-Fi, mesh satellite, cable, guest,
+  IoT). The device is the end found in ARP or `ip -6 neigh` (remembered in
+  `$RUN/usage.addr` while its connections last). The far end must not be private,
+  link-local, multicast, another device, or in the device's own IPv6 /64. Each run
+  adds every connection's growth since the last reading; ended connections stay in
+  the table long enough (TCP TIME_WAIT, UDP timeouts) for their last bytes to count.
+  Traffic between devices at home (screen mirroring, an IoT camera stream) is left
+  out. Until v46, devices on the router's Wi-Fi were counted at the radio
+  (`wl sta_info`), which took that local traffic in too. Connection tracking only
+  sees what passes through Linux: complete while the whole-connection limit is on
+  (BLOGSKIP on everything; checked on the router 2026-12-05 with a 100 MiB download,
+  counted live), not checked with it off, when accelerated connections probably
+  count short. What is missed, plus the router's own traffic, shows as "not
+  matched to a device".
 - `$RUN/usage` (bytes), saved to flash every 4 hours in MB, as UCI lists with one
   entry each (`iot_usage_days`, `_months`, `_devs`: one long value would be cut at
   2465 characters by TP-Link's startup); 62 days, 24 months, devices for this month and
