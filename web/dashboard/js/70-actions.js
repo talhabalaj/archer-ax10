@@ -54,6 +54,19 @@ document.addEventListener("click", async ev => {
     catch (e) { fail(e); }
     return;
   }
+  const mm = t.closest("[data-mdns-mode]"); if (mm && S.iot) {
+    const want = mm.dataset.mdnsMode, cur = (S.iot.mdns || "").split(/\s+/).filter(Boolean);
+    const now = !cur.length ? (S.mdnsPick ? "selected" : "off") : cur.includes("all") ? "all" : "selected";
+    if (want === now) return;
+    S.mdnsPick = want === "selected";
+    if (want === "off") return saveMdns({ mdns: "" }, "Discovery from home switched off");
+    if (want === "all") return saveMdns({ mdns: "all" }, "Home devices can discover every IoT device");
+    // Selected: the devices chosen last time, or none yet (an empty list is off until
+    // one is switched on below).
+    if (S.mdnsLast) return saveMdns({ mdns: S.mdnsLast }, "Only the selected IoT devices can be discovered from home");
+    if (cur.length) return saveMdns({ mdns: "" }, "Pick the IoT devices home devices can discover");
+    render(); return;
+  }
   const a = t.closest("[data-act]"); if (a) {
     const act = a.dataset.act, mac = a.dataset.mac;
     if (act === "rename") { S.editing = mac; render(); const i = $id("rn"); if (i) { i.focus(); i.select(); } return; }
@@ -85,6 +98,11 @@ document.addEventListener("click", async ev => {
     if (act === "reach-off") return setDevice(mac, "reach", false);
     if (act === "rl-del") { const gone = a.dataset.rule, list = (S.iot.allow_lan || "").split(/\s+/).filter(Boolean);
       return list.includes(gone) ? saveRules(list.filter(x => x !== gone), "Rule removed") : undefined; }
+    if (act === "md-svc-del") { const v = a.dataset.svc, list = (S.iot.mdns_services || "").split(/\s+/).filter(Boolean);
+      if (list.length === 1) return toast("Keep at least one service. To stop repeating, switch discovery off.", true);
+      return saveMdns({ mdns_services: list.filter(x => x !== v).join(" ") }, `No longer repeated: ${MDNS_NAMES[v] || v}`); }
+    if (act === "md-svc-reset") return saveMdns({ mdns_services: S.iot.mdns_default }, "Services back to the defaults");
+    if (act === "md-ip-del") { const ip = a.dataset.ip; return saveMdns({ mdns: (S.iot.mdns || "").split(/\s+/).filter(x => x && x !== ip).join(" ") }, `${ip} removed`); }
     if (act === "nm-save") return saveNames();
     if (act === "nm-reset") { delete S.dirty.names; render(); return; }
     if (act === "nm-add") { const f = readNamesForm(); f.hosts.push({ name: "", ip: "" }); setNamesDraft(f, true); return; }
@@ -109,6 +127,12 @@ document.addEventListener("keydown", ev => {
 document.addEventListener("change", ev => {
   const i = ev.target;
   if (i.dataset.field && i.dataset.mac) return setDevice(i.dataset.mac, i.dataset.field, i.checked);
+  if (i.dataset.mdnsIp) { const ip = i.dataset.mdnsIp, list = (S.iot.mdns || "").split(/\s+/).filter(x => x && x !== "all" && x !== ip);
+    if (i.checked) list.push(ip);
+    const d = (S.devices ? S.devices.list : []).find(x => x.net === "iot" && (x.pinned || x.ip) === ip), n = d ? devName(d) : ip;
+    // Switching off the last device turns discovery off: an empty list means off.
+    if (!list.length) S.mdnsLast = "";
+    return saveMdns({ mdns: list.join(" ") }, i.checked ? `${n} can be discovered from home` : list.length ? `${n} no longer discovered from home` : "No devices selected: nothing is discovered from home"); }
   if (i.id === "iot-lock") return setLock(i.checked);
   if (/^rl-/.test(i.id)) { S.ruleForm = ruleForm(); if (i.id === "rl-proto") $id("rl-port").disabled = i.value === "any"; return; }
   if (i.id === "ac-on") return setAllowList(i.checked);
@@ -130,6 +154,14 @@ document.addEventListener("input", ev => {
 });
 document.addEventListener("submit", ev => {
   if (ev.target.id === "rl-add") { ev.preventDefault(); return addRule(); }
+  if (ev.target.id === "md-add") {
+    ev.preventDefault();
+    const v = $id("md-svc").value.trim().toLowerCase().replace(/\.local\.?$/, "").replace(/\.$/, "");
+    if (!SVC_RE.test(v)) return toast("A service type looks like _ewelink._tcp or _miio._udp.", true);
+    const list = (S.iot.mdns_services || "").split(/\s+/).filter(Boolean);
+    if (list.includes(v)) return toast("That service is already repeated.", true);
+    return saveMdns({ mdns_services: list.concat(v).join(" ") }, `Now repeated: ${MDNS_NAMES[v] || v}`);
+  }
   if (ev.target.id === "ac-add") {
     ev.preventDefault();
     const raw = $id("ac-mac").value.trim().toUpperCase().replace(/[-.\s]/g, ":");
@@ -236,6 +268,18 @@ async function saveRules(list, msg) {
   catch (e) { fail(e); }
   S.rulesBusy = false; render();
   return ok;
+}
+// Discovery settings, saved at once; one save at a time, each from what the last returned.
+async function saveMdns(patch, msg) {
+  if (S.mdnsBusy) return;
+  S.mdnsBusy = true; render();
+  try {
+    S.iot = await iot("settings", Object.assign({ operation: "write" }, S.iot, patch)); S.iotLoadedAt = Date.now();
+    const sel = (S.iot.mdns || "").split(/\s+/).filter(x => x && x !== "all").join(" ");
+    if (sel) S.mdnsLast = sel;                        // what Selected goes back to
+    toast(msg);
+  } catch (e) { fail(e); }
+  S.mdnsBusy = false; render();
 }
 const ruleForm = () => ({ from: $id("rl-dev").value, to: $id("rl-to").value, proto: $id("rl-proto").value, port: $id("rl-port").value.trim() });
 async function addRule() {

@@ -59,7 +59,10 @@ end
 local function save(opts)
     local c = uci.cursor()
     if not locked(function()
-        for k, v in pairs(opts) do c:set("openvpn", SEC, "iot_" .. k, v) end
+        -- An empty value is deleted (uci reads a missing option as unset either way).
+        for k, v in pairs(opts) do
+            if v == "" then c:delete("openvpn", SEC, "iot_" .. k) else c:set("openvpn", SEC, "iot_" .. k, v) end
+        end
         c:commit("openvpn")
         return true
     end) then return false end
@@ -260,7 +263,67 @@ local function valid_ssid(s) return s and #s >= 1 and #s <= 32 end
 local function valid_key(s) return s and #s >= 8 and #s <= 63 end
 
 ---------------------------------------------------------------- settings form
+-- Device discovery from home (src/extra/24-iot-mdns.sh, helpers/mdns.lua): iot_mdns is
+-- "all", IoT addresses, or empty (off); iot_mdns_services the mDNS service types the
+-- router repeats, empty meaning ax10.sh's default (MDNS_SVC_DEFAULT, kept the same here).
+-- [mdns_clean] (cut out and tested by tests/mdns_settings.lua)
+local MDNS_SVC_DEFAULT = "_airplay._tcp _raop._tcp _spotify-connect._tcp"
+local function ip4_ok(ip)
+    local o = { tostring(ip or ""):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$") }
+    if #o ~= 4 then return false end
+    for _, n in ipairs(o) do if tonumber(n) > 255 or n:match("^0%d") then return false end end   -- 010 would be octal to iptables
+    return true
+end
+-- The relay's packet counts, as mdns.lua writes them ("to_home N", "to_iot N"), and
+-- whether it runs. Counted since it last started.
+local function mdns_stat()
+    local t = { to_home = 0, to_iot = 0 }
+    local f = io.open("/tmp/ax10-iot/mdns.stat")
+    if f then
+        for l in f:lines() do
+            local k, n = l:match("^(to_%l+) (%d+)$")
+            if k then t[k] = tonumber(n) end
+        end
+        f:close()
+    end
+    local running = false
+    local pf = io.open("/tmp/ax10-iot/mdns.pid")
+    if pf then
+        local pid = tonumber((pf:read("*l") or ""):match("^(%d+)") or "")   -- "pid start-time"
+        pf:close()
+        local cf = pid and io.open("/proc/" .. pid .. "/cmdline")
+        if cf then running = (cf:read("*a") or ""):find("mdns.lua", 1, true) ~= nil; cf:close() end
+    end
+    return t, running
+end
+-- "all", or IoT addresses on the IoT network (deduplicated), or "" (off). nil and the
+-- first word that isn't one of those. gw: the router's IoT address.
+local function clean_mdns(s, gw)
+    local prefix = gw:match("^(%d+%.%d+%.%d+)%.") or "192.168.50"
+    local out, seen = {}, {}
+    for w in tostring(s or ""):gmatch("%S+") do
+        if w == "all" then return "all" end
+        if not ip4_ok(w) or w:match("^(%d+%.%d+%.%d+)%.") ~= prefix or w == gw then return nil, w end
+        if not seen[w] then seen[w] = true; out[#out + 1] = w end
+    end
+    return table.concat(out, " ")
+end
+-- mDNS service types: _name._tcp or _name._udp (letters, digits, - and _), at most 24.
+local function clean_services(s)
+    local out, seen = {}, {}
+    for raw in tostring(s or ""):gmatch("%S+") do
+        local w = raw:lower():gsub("%.local%.?$", ""):gsub("%.$", "")
+        if not w:match("^_[%w%-_]+%._tcp$") and not w:match("^_[%w%-_]+%._udp$") then return nil, w end
+        if #w > 63 then return nil, w end
+        if not seen[w] then seen[w] = true; out[#out + 1] = w end
+    end
+    if #out > 24 then return nil, "more than 24 services" end
+    return table.concat(out, " ")
+end
+-- [/mdns_clean]
+
 local function read_settings()
+    local st, running = mdns_stat()
     return {
         enable   = get("enabled", "0") == "1" and "on" or "off",
         ssid     = get("ssid", ""),
@@ -269,6 +332,12 @@ local function read_settings()
         gateway  = get("ip", "192.168.50.1"),
         allow_lan = get("allow_lan", ""),
         lan_mode = get("lan_mode", "all"),
+        mdns     = get("mdns", ""),
+        mdns_services = get("mdns_services", MDNS_SVC_DEFAULT),
+        mdns_default = MDNS_SVC_DEFAULT,
+        mdns_running = running and "on" or "off",
+        mdns_to_home = st.to_home,
+        mdns_to_iot = st.to_iot,
         lock     = get("lock", "0") == "1" and "on" or "off",
         open_left = (function()
             local f = io.open("/tmp/ax10-iot/open_until"); if not f then return 0 end
@@ -331,6 +400,19 @@ local function write_settings(form)
         opts.allow_lan = rules
     end
     if form.lan_mode == "all" or form.lan_mode == "selected" then opts.lan_mode = form.lan_mode end
+    -- Discovery settings are saved only when they changed, so a save from another card
+    -- never fails over them.
+    if form.mdns ~= nil and form.mdns ~= get("mdns", "") then
+        local m, bad = clean_mdns(form.mdns, get("ip", "192.168.50.1"))
+        if not m then return false, "not an IoT device address: " .. bad end
+        opts.mdns = m
+    end
+    if form.mdns_services ~= nil and form.mdns_services ~= get("mdns_services", MDNS_SVC_DEFAULT) then
+        local v, bad = clean_services(form.mdns_services)
+        if not v then return false, "not a service type: " .. bad .. " (it looks like _ewelink._tcp or _miio._udp)" end
+        if v == "" then return false, "keep at least one service; to stop repeating, switch discovery off" end
+        opts.mdns_services = v
+    end
     if form.lock == "on" or form.lock == "off" then opts.lock = form.lock == "on" and "1" or "0" end
     if not save(opts) then return false, BUSY end
     return read_settings()

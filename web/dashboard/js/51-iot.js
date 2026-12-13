@@ -29,7 +29,54 @@ function viewIot() {
   <div class="card"><div class="card-h"><div style="flex:1"><h3>Home devices</h3><p>${c.lan_mode === "selected" ? "Only the devices switched on below can open connections to IoT devices." : "Every device on your home network can open connections to IoT devices."}</p></div>
     <div class="seg" id="lanmode"><button data-mode="all" aria-pressed="${c.lan_mode !== "selected"}">All</button><button data-mode="selected" aria-pressed="${c.lan_mode === "selected"}">Selected</button></div></div></div>
   ${c.lan_mode === "selected" ? `<div style="margin-top:12px">${'<div class="list">' + (homes.map(d => simpleRow(d, rowSwitch("allowed", d, d.allowed, "Can reach IoT devices"))).join("") || '<div class="empty">No home devices.</div>') + "</div>"}</div>` : ""}
-  ${rulesCard(c, iotDevs)}`;
+  ${rulesCard(c, iotDevs)}
+  ${discoveryCard(c, iotDevs)}`;
+}
+
+// Device discovery from home (iot_mdns, iot_mdns_services): apps and Home Assistant
+// find devices by mDNS, which stays inside one network. The router repeats the chosen
+// IoT devices' announcements of the listed services to the home network, and home
+// devices' questions about them back. Saved at once, like the rules.
+const MDNS_NAMES = { "_airplay._tcp": "AirPlay", "_raop._tcp": "AirPlay audio", "_spotify-connect._tcp": "Spotify Connect",
+  "_ewelink._tcp": "eWeLink / Sonoff", "_esphomelib._tcp": "ESPHome", "_hap._tcp": "HomeKit", "_googlecast._tcp": "Chromecast",
+  "_miio._udp": "Xiaomi", "_hue._tcp": "Philips Hue", "_shelly._tcp": "Shelly", "_matter._tcp": "Matter", "_matterc._udp": "Matter setup",
+  "_wled._tcp": "WLED", "_http._tcp": "Web page", "_ipp._tcp": "Printer", "_sonos._tcp": "Sonos", "_home-assistant._tcp": "Home Assistant" };
+const SVC_RE = /^_[a-z0-9_-]+\._(tcp|udp)$/;
+function discoveryCard(c, iotDevs) {
+  const words = v => (v || "").split(/\s+/).filter(Boolean);
+  const ips = words(c.mdns), mode = !ips.length ? (S.mdnsPick ? "selected" : "off") : ips.includes("all") ? "all" : "selected";
+  const svcs = words(c.mdns_services), busy = S.mdnsBusy ? "disabled" : "";
+  const isDefault = svcs.join(" ") === (c.mdns_default || "");
+  const cnt = n => (+n || 0).toLocaleString();
+  const status = !ips.length ? (mode === "selected" ? "No devices selected yet: switch on the ones home devices should find." : "Off: home devices can&rsquo;t discover anything on the IoT network.")
+    : c.mdns_running === "on" ? `Running · ${cnt(c.mdns_to_home)} packets passed to home, ${cnt(c.mdns_to_iot)} to IoT since it started.`
+    : "Not running yet; the router starts it within 15 seconds.";
+  const devRows = mode !== "selected" ? "" : (() => {
+    const rows = iotDevs.filter(d => d.pinned || d.ip).map(d => { const ip = d.pinned || d.ip, on = ips.includes(ip);
+      return simpleRow(d, (d.pinned ? "" : `<span class="tag" title="Give it a fixed address so this keeps pointing at it">Address may change</span>`)
+        + `<label class="sw" title="Found from home"><input type="checkbox" data-mdns-ip="${esc(ip)}" aria-label="${esc("Found from home: " + devName(d))}" ${on ? "checked" : ""} ${busy}><span></span></label>`); });
+    ips.filter(ip => !iotDevs.some(d => (d.pinned || d.ip) === ip)).forEach(ip => rows.push(`<div class="row offline"><div class="av"><span class="dot"></span></div>
+      <div style="min-width:0"><div class="nm"><span class="mono">${esc(ip)}</span></div><div class="meta">No device has this address now</div></div>
+      <div class="right"><button class="btn sm" data-act="md-ip-del" data-ip="${esc(ip)}" ${busy}>Remove</button></div></div>`));
+    return `<div class="list mdlist">${rows.join("") || '<div class="empty">No IoT devices yet.</div>'}</div>`;
+  })();
+  const chips = svcs.map(v => `<span class="svc"><span><b>${esc(MDNS_NAMES[v] || v)}</b>${MDNS_NAMES[v] ? ` <span class="mono">${esc(v)}</span>` : ""}</span>
+    <button type="button" class="iconbtn" data-act="md-svc-del" data-svc="${esc(v)}" ${busy} aria-label="${esc("Stop repeating " + (MDNS_NAMES[v] || v))}">×</button></span>`).join("");
+  return `<h2>Found from home</h2>
+  <div class="card"><div class="card-h"><div style="flex:1"><h3>Device discovery</h3>
+    <p>Apps and Home Assistant find devices by announcements (mDNS) that stay inside one network. The router passes the chosen devices&rsquo; announcements of the services below to your home network. Connecting still follows the rules above.</p>
+    <div class="seg" id="mdnsmode" style="margin-top:12px"><button data-mdns-mode="off" aria-pressed="${mode === "off"}" ${busy}>Off</button><button data-mdns-mode="all" aria-pressed="${mode === "all"}" ${busy}>All</button><button data-mdns-mode="selected" aria-pressed="${mode === "selected"}" ${busy}>Selected</button></div></div></div>
+    <div class="note" style="border-top:0;padding-top:0">${status}</div>
+    ${devRows}
+    <div class="card-b"><h4 class="rh">Services</h4>
+      <div class="svcs">${chips || '<span class="muted">None</span>'}</div>
+      <form class="mdform" id="md-add" style="margin-top:12px">
+        <label class="rf"><span>Add a service</span><div class="input"><input id="md-svc" class="mono" placeholder="e.g. _ewelink._tcp" list="md-svcs" autocomplete="off" autocapitalize="off" spellcheck="false" ${busy}></div></label>
+        <datalist id="md-svcs">${Object.entries(MDNS_NAMES).filter(([v]) => !svcs.includes(v)).map(([v, n]) => `<option value="${v}">${esc(n)}</option>`).join("")}</datalist>
+        <button class="btn primary" ${busy}>Add</button>
+        ${isDefault ? "" : `<button type="button" class="btn" data-act="md-svc-reset" ${busy}>Back to defaults</button>`}</form>
+      <div class="meta" style="margin-top:8px;white-space:normal">A service type looks like _name._tcp or _name._udp. Only these services cross; a device&rsquo;s other announcements stay on the IoT network.</div></div>
+  </div>`;
 }
 
 // What IoT devices may open to the home network (iot_allow_lan), as a table:

@@ -225,6 +225,18 @@ h2 .count { color: var(--ink-3); font-weight: 500; font-size: 14px; }
   .rtable td[data-l="Port"] { grid-column: 1 / 3; }
   .rtable td.rx { grid-column: 3; grid-row: 1 / 3; align-self: center; padding: 0; }
 }
+/* discovery from home: the repeated services, and the form that adds one */
+.svcs { display: flex; flex-wrap: wrap; gap: 8px; }
+.svc { display: inline-flex; align-items: center; gap: 2px; padding: 3px 2px 3px 10px; border-radius: 8px; background: var(--sunk); font-size: 13px; max-width: 100%; }
+.svc > span { min-width: 0; overflow-wrap: anywhere; }
+.svc .mono { color: var(--ink-3); font-size: 12px; }
+.svc .iconbtn { width: 26px; height: 26px; font-size: 16px; flex: none; }
+.mdform { display: grid; grid-template-columns: minmax(0, 320px) auto auto; justify-content: start; gap: 10px; align-items: end; }
+.mdlist { border-radius: 0; border-left: 0; border-right: 0; box-shadow: none; }
+@media (max-width: 760px) {
+  .mdform { grid-template-columns: 1fr auto; }
+  .mdform .rf { grid-column: 1 / -1; }
+}
 .capform { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 .capform .input { height: 34px; max-width: 150px; }
 .offline .nm, .offline .av, .offline .cell { opacity: .6; }

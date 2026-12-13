@@ -97,6 +97,13 @@ reflector the firmware lacks (no avahi; nixio's multicast options work):
   `udp:319-320` in `iot_allow_lan`, since AirPlay 2's PTP timing goes both ways.
 - The device must answer mDNS questions itself; one that drops incoming 5353 shows
   up only for a while after it announces.
+- **Dashboard:** Networks → IoT → "Found from home" sets both live: Off / All / Selected
+  devices (`iot_mdns`) and the services (`iot_mdns_services`; a chip per service, an
+  add box with common ones such as `_ewelink._tcp` for Sonoff's LAN mode, and "Back to
+  defaults"). It saves through the `settings` form and `ax10.sh kick`, which restarts the
+  relay and redoes the firewall's 5353 rules within a pass. The card also shows whether
+  the relay runs and its packet counts (`$RUN/mdns.stat`). Not limited to speakers: any
+  `_name._tcp`/`_name._udp` service works the same way.
 
 ## Home allow list and join-home page
 
