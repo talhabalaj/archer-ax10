@@ -1325,6 +1325,10 @@ has "brctl addif br-iot wl1.4"
 # --- extra.sh: without it (a boot from the copy in flash), or from another build, the
 # rest of ax10.sh runs and its stand-ins do nothing.
 mv "$T/run/files/extra.sh" "$T/extra.keep"
+# Offline: the pass below tries to fetch the files again (extra_retry). With the real
+# curl it downloaded the latest release, whose extra.sh matches whenever src/ hasn't
+# changed since, and loaded it.
+printf '#!/bin/sh\nexit 6\n' > "$T/bb/curl"; chmod +x "$T/bb/curl"
 st="$(iot "$T/bin/uci" "$ROOT/ax10.sh" status 2>/dev/null)" || true
 echo "$st" | grep -q "^extras:    not loaded: waiting for the downloaded files" || fail "missing extra.sh not reported: $(echo "$st" | grep extras)"
 : > "$T/calls"; iot "$T/bin/uci" "$ROOT/ax10.sh" pass >/dev/null 2>&1 || fail "a pass failed without extra.sh"
